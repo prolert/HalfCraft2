@@ -48,9 +48,29 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
+  # HalfCraft.exe builds from visual studio alone, without the sdk trees, so it is built and its texts checked even
+  # while the full build (below) is off: the launcher's only compile coverage meanwhile
+  launcher:
+    name: Launcher
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13.15"
+      - name: Build HalfCraft.exe and check its texts
+        run: python tools/build/build_launcher.py
+
+  # the full build clones hl2dm-sp, which left github after 0.6.0: it runs only with the repository variable
+  # HALFCRAFT_FULL_BUILD=true (once the sdk trees can be cloned again). meanwhile Release on 0.6.0 makes the zips
   package:
     name: Package
     needs: [version, lint, test]
+    if: vars.HALFCRAFT_FULL_BUILD == 'true'
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ needs.version.outputs.version }}

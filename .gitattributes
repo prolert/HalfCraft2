@@ -12,3 +12,6 @@ minecraft/gradlew text eol=lf
 *.jpg binary
 *.png binary
 *.jar binary
+
+# mac scripts run in bash: lf, whatever the checkout
+*.command text eol=lf

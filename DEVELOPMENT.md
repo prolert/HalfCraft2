@@ -131,7 +131,17 @@ Russian. `HalfCraft.exe` checks Steam has Half-Life 2, runs Half-Life 2: Deathma
 it is installed (Shift asks which, for that start only; `--engine hl2dm|hl2`, its own argument, picks one
 without asking, and the `.cmd` files give `--engine hl2dm`), offers Steam's install of Deathmatch when it
 isn't (a no plays on `hl2` and is kept in `HalfCraft.ini` until Shift), starts Minecraft through Prism (the
-first time it waits for the Microsoft sign-in), then the engine on its game folder. It speaks English
+first time it waits for the Microsoft sign-in), then the engine on its game folder. A local copy of the games
+wins over Steam's whenever it has Half-Life 2: `local\Half-Life 2` and `local\Half-Life 2 Deathmatch` next to
+`HalfCraft.exe` (laid out as in `steamapps\common`; `HalfCraft.ini`'s `local_dir` names another folder), made by
+`HalfCraft.exe --copy-local` (`HalfCraft copy games.cmd` in the zip: Windows' copy dialog, a `steam_appid.txt`
+beside each exe). `--hl2-dir`/`--hl2dm-dir <folder>` (HalfCraft.exe's own, cut from what goes on to the engine) or `HalfCraft.ini`'s
+`hl2_dir`/`hl2dm_dir` name a game's folder (where its exe is) over the copy; a game neither given nor copied comes
+from Steam. Then the engines run from there, nothing is offered from Steam, and `game-hl2dm\gameinfo.txt`,
+which finds Half-Life 2 through Steam (`|appid_220|`), is rewritten with the copy's absolute folders; the shipped
+one is kept as `gameinfo_steam.txt` and written back for Steam's games (a new release's `gameinfo.txt`, with
+`|appid_` paths, replaces that). Steam still has to run and be signed in: the engine checks the account owns the
+game. The dev tools (`make run`) always use Steam's games. It speaks English
 or Russian (`source/launcher/halfcraft_texts.h`): `HALFCRAFT_LANG=en` or `ru` says which, and the two
 `.cmd` files set it and pass their arguments on; without it, Windows' display language decides (Russian
 for Russian, English for the rest). `HalfCraft.exe --strings <file>` writes every text it can show, in

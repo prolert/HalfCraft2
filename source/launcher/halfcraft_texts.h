@@ -139,6 +139,74 @@ namespace halfcraft::launcher
 			L"Не удалось запустить {0} (ошибка {1})."
 		};
 
+		// the local copy of the games (HalfCraft.exe --copy-local, HalfCraft.ini's local_dir)
+		// {0}: the folder HalfCraft.ini's local_dir names
+		constexpr Text NO_LOCAL_COPY{
+			L"HalfCraft.ini's local_dir names a folder without a copy of Half-Life 2 in it:\n{0}\n\n"
+			L"Run \"HalfCraft copy games.cmd\" to make the copy there, or take local_dir out of HalfCraft.ini to play the games in Steam.",
+			L"В HalfCraft.ini параметр local_dir указывает на папку без копии Half-Life 2:\n{0}\n\n"
+			L"Запустите «HalfCraft copy games.cmd», чтобы сделать там копию, или уберите local_dir из HalfCraft.ini, чтобы играть в игры из Steam."
+		};
+		// {0}: a folder of a game HalfCraft plays from (given, or the local copy)
+		constexpr Text LOCAL_ODD_PATH{
+			L"A folder HalfCraft is to play Half-Life from has characters in its path that Half-Life 2 can't read:\n{0}\n\n"
+			L"Move the game to a folder with a plain English path, like C:\\Games\\Half-Life 2, and give that one.",
+			L"В пути к папке, из которой HalfCraft должен запускать Half-Life, есть символы, которые Half-Life 2 не прочитает:\n{0}\n\n"
+			L"Перенесите игру в папку с путём из одних латинских букв, например C:\\Games\\Half-Life 2, и укажите её."
+		};
+		// {0}: the game, {1}: the folder given for it, {2}: the exe it lacks, {3}: what gave it (--hl2-dir, HalfCraft.ini: hl2_dir)
+		constexpr Text NOT_A_GAME_FOLDER{
+			L"{3} names a folder without {2} in it, so it isn't {0}'s:\n{1}\n\nGive the folder {2} is in.",
+			L"{3} указывает на папку без {2}, это не папка {0}:\n{1}\n\nУкажите папку, в которой лежит {2}."
+		};
+		// {0}: the game, {1}: the folder it's played from, {2}: the engine's launcher dll it lacks (bin\launcher.dll)
+		constexpr Text INCOMPLETE_GAME_FOLDER{
+			L"{0} can't start from this folder: it has no {2}, so its files are incomplete:\n{1}\n\n"
+			L"- HalfCraft's local copy (local\\): run \"HalfCraft copy games.cmd\" again, or delete that folder to play Steam's game.\n"
+			L"- A folder you gave (--hl2-dir, --hl2dm-dir, HalfCraft.ini): give the whole game's folder, not only its exe.\n"
+			L"- Steam's: check its files (Properties, Installed Files, Verify integrity).",
+			L"{0} не запустится из этой папки: в ней нет {2}, файлы игры неполные:\n{1}\n\n"
+			L"- Локальная копия HalfCraft (local\\): запустите «HalfCraft copy games.cmd» заново или удалите эту папку, чтобы играть из Steam.\n"
+			L"- Папка, которую вы указали (--hl2-dir, --hl2dm-dir, HalfCraft.ini): укажите всю папку игры, а не только exe.\n"
+			L"- Папка Steam: проверьте файлы игры (Свойства → Установленные файлы → Проверить целостность файлов игры)."
+		};
+		// {0}: the game folder's gameinfo.txt
+		constexpr Text GAMEINFO_FAILED{
+			L"Couldn't set up {0} for the games HalfCraft plays from. Unpack the whole HalfCraft zip again.",
+			L"Не удалось настроить {0} под игры, из которых запускается HalfCraft. Распакуйте весь архив HalfCraft заново."
+		};
+		// {0}: the games' names, each on a line of its own, {1}: the local copy's folder
+		constexpr Text COPY_LOCAL{
+			L"Copy these games from Steam into HalfCraft's own folder?{0}\n\nInto: {1}\n\n"
+			L"HalfCraft then plays from this copy and never from Steam's: Steam's updates don't change it. "
+			L"It takes as much disk space as the games do in Steam.\n\n"
+			L"Steam still has to be running and signed in to the account that owns them.",
+			L"Скопировать эти игры из Steam в собственную папку HalfCraft?{0}\n\nКуда: {1}\n\n"
+			L"После этого HalfCraft запускается только из этой копии, а не из Steam: обновления Steam её не меняют. "
+			L"Копия занимает столько же места на диске, сколько игры в Steam.\n\n"
+			L"Steam при этом всё равно должен быть запущен, и в нём нужно войти в аккаунт, на котором куплены игры."
+		};
+		// {0}: the game, {1}: the error code
+		constexpr Text COPY_LOCAL_FAILED{
+			L"Couldn't copy {0} (error {1}). Check there's enough free space and try again.",
+			L"Не удалось скопировать {0} (ошибка {1}). Проверьте, хватает ли места на диске, и попробуйте снова."
+		};
+		// {0}: the local copy's folder
+		constexpr Text COPY_LOCAL_DONE{
+			L"Done. HalfCraft now plays the games from\n{0}\n\nTo play Steam's again, delete that folder.",
+			L"Готово. Теперь HalfCraft запускает игры из\n{0}\n\nЧтобы снова играть в игры из Steam, удалите эту папку."
+		};
+		constexpr Text NO_STEAM_NEEDS_FOLDER{
+			L"Without Steam (--no-steam), HalfCraft needs to be told where the games are. "
+			L"Give the folder Half-Life 2 (and, for digging, Half-Life 2: Deathmatch) is in with --hl2-dir and --hl2dm-dir, "
+			L"or hl2_dir and hl2dm_dir in HalfCraft.ini.\n\n"
+			L"The game itself must run without Steam: open its exe directly first to check it does.",
+			L"Без Steam (--no-steam) HalfCraft нужно указать, где лежат игры. "
+			L"Укажите папку с Half-Life 2 (и, чтобы копать, с Half-Life 2: Deathmatch) через --hl2-dir и --hl2dm-dir "
+			L"или строками hl2_dir и hl2dm_dir в HalfCraft.ini.\n\n"
+			L"Сама игра должна запускаться без Steam: сначала проверьте это, открыв её exe напрямую."
+		};
+
 		/// every text above, for HalfCraft.exe --strings
 		constexpr const Text* ALL[]{
 			&OUTSIDE_FOLDER,
@@ -163,6 +231,15 @@ namespace halfcraft::launcher
 			&MINECRAFT_WONT_START,
 			&NO_ACCOUNT,
 			&ENGINE_WONT_START,
+			&NO_LOCAL_COPY,
+			&LOCAL_ODD_PATH,
+			&NOT_A_GAME_FOLDER,
+			&INCOMPLETE_GAME_FOLDER,
+			&GAMEINFO_FAILED,
+			&COPY_LOCAL,
+			&COPY_LOCAL_FAILED,
+			&COPY_LOCAL_DONE,
+			&NO_STEAM_NEEDS_FOLDER,
 		};
 	}
 }

@@ -20,13 +20,14 @@ import argparse
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools\, where the halfcraft package is
-from halfcraft import REPO, ToolError, build, commands, downloads, engines, folders, game_folder, gradle, shaders
+from halfcraft import REPO, ToolError, build, commands, downloads, engines, folders, game_folder, gradle, shaders, visual_studio
 from halfcraft.version import version
 
 PRISM_VERSION = "11.1.1"
@@ -39,9 +40,17 @@ FABRIC_API_VERSION = "0.161.0+26.3"
 FABRIC_API_URL = "https://cdn.modrinth.com/data/P7dR8mSH/versions/bNnaTiuM/fabric-api-0.161.0%2B26.3.jar"
 FABRIC_API_SHA512 = "ed6b2586d6fde11fde8472f5a527c51e99b67026e46f94d4bfd85e7e28ce5ee299173ee16ad576ceb51f39f98d30a811086a6deb1a86a524859cc16e12da109d"
 CACHE = REPO / ".cache/package"
+# --on-base (package_on_base): the release a zip is made from when the sdk trees can't be cloned, the commit it was
+# built from, and what may have changed since for its dlls and minecraft mod to still be current
+BASE_VERSION = "0.6.0"
+BASE_URL = f"https://github.com/prolert/HalfCraft2/releases/download/v{BASE_VERSION}/HalfCraft-{BASE_VERSION}.zip"
+BASE_SHA256 = "0a88e813e93f5b46566b3e5bfb5159a4333540be74f34ad33638340ee4032a8f"
+BASE_COMMIT = "ab5b704e113f59cd477c3b1f1e59baf905abca2b"
+ON_BASE_CHANGES = re.compile(r"^(source/launcher/.*|package/[^/]+\.(cmd|txt)|package/mac/.*|tools/.*|\.github/.*|[^/]+\.md|\.gitattributes)$")
 DIST = REPO / "dist"
-# the language launchers at the zip's top, from package\
-LAUNCHERS = ["HalfCraft EN.cmd", "HalfCraft RU.cmd"]
+# the .cmd files at the zip's top, from package\: the language launchers, and the one that copies steam's games into
+# HalfCraft's folder (HalfCraft.exe --copy-local)
+LAUNCHERS = ["HalfCraft EN.cmd", "HalfCraft RU.cmd", "HalfCraft copy games.cmd"]
 
 
 def gradle_property(name: str) -> str:
@@ -53,10 +62,18 @@ def gradle_property(name: str) -> str:
 
 
 def write_zip(path: Path, entries: dict[str, Path]) -> None:
-    """entries named with forward slashes, as the zip format expects."""
+    """entries named with forward slashes, as the zip format expects. a mac script (.command) is marked executable,
+    with unix's file mode, so the mac's unzip lets it run with a double click."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, file in entries.items():
-            archive.write(file, name)
+            if name.endswith(".command"):
+                info = zipfile.ZipInfo.from_file(file, name)
+                info.create_system = 3  # unix: the mac reads the mode below
+                info.external_attr = (stat.S_IFREG | 0o755) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(info, file.read_bytes())
+            else:
+                archive.write(file, name)
 
 
 def folder_entries(folder: Path, prefix: str) -> dict[str, Path]:
@@ -84,11 +101,20 @@ def copy_script(source: Path, target: Path) -> None:
     target.write_bytes(data.decode("ascii").replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii"))
 
 
+def copy_mac_scripts(stage: Path) -> None:
+    """mac\\: the scripts that set HalfCraft up in a CrossOver bottle on a mac and start it there. lf, as bash needs."""
+    (stage / "mac").mkdir()
+    for script in sorted((REPO / "package/mac").glob("*.command")):
+        data = script.read_bytes().replace(b"\r\n", b"\n")
+        (stage / "mac" / script.name).write_bytes(data)
+
+
 def copy_launchers(launcher: Path, stage: Path) -> None:
-    """HalfCraft.exe, and the .cmd files that start it in english or russian."""
+    """HalfCraft.exe, the .cmd files that start it in english or russian or copy the games, and the mac's scripts."""
     shutil.copy2(launcher, stage)
     for name in LAUNCHERS:
         copy_script(REPO / "package" / name, stage / name)
+    copy_mac_scripts(stage)
 
 
 def check_launcher_texts(launcher: Path) -> None:
@@ -116,10 +142,54 @@ def check_launcher_texts(launcher: Path) -> None:
             raise ToolError(f"HalfCraft.exe's english and russian fill in different values: {english!r} / {russian!r}")
 
 
-def main() -> None:
+def package_on_base(text: str) -> None:
+    """--on-base: a release made from BASE_VERSION's zip with HalfCraft.exe built anew and the zip's own files (the
+    .cmd files, mac\\, the readmes) put in again. for while the sdk trees can't be cloned (hl2dm-sp, which both
+    engines' builds need, left github after BASE_VERSION) and so the dlls, shaders and the minecraft mod can't be
+    built: it refuses when the commits since BASE_COMMIT change anything but HalfCraft.exe and those files, since
+    the base's dlls and mod would then be out of date. needs git's history (a full clone) and visual studio.
+    """
+    changed = commands.run(["git", "diff", "--name-only", f"{BASE_COMMIT}..HEAD"], timeout=60, capture=True, what="git diff").stdout.split("\n")
+    if beyond := [path for path in changed if path and not ON_BASE_CHANGES.match(path)]:
+        raise ToolError(f"changed since {BASE_VERSION}, and only a full build makes it: {', '.join(beyond)}")
+    base = CACHE / f"HalfCraft-{BASE_VERSION}.zip"
+    downloads.fetch(BASE_URL, base, "sha256", BASE_SHA256)
+    vs = visual_studio.installation("Microsoft.Component.MSBuild")
+    if not vs:
+        raise ToolError("visual studio not found")
+    launcher = build.build_launcher(vs)
+    check_launcher_texts(launcher)
+
+    stage = DIST / "HalfCraft"
+    DIST.mkdir(exist_ok=True)
+    for old in DIST.glob("HalfCraft-*.zip"):
+        old.unlink()
+    folders.remove_tree(stage)
+    with zipfile.ZipFile(base) as archive:
+        archive.extractall(DIST)  # its HalfCraft\\ folder
+    if not (stage / "HalfCraft.exe").is_file():
+        raise ToolError(f"{base.name} isn't laid out as a release: no HalfCraft\\HalfCraft.exe")
+    copy_launchers(launcher, stage)
+    copy_text(REPO / "package/README.txt", stage / "README.txt", {"VERSION": text})
+    copy_text(REPO / "package/README_RU.txt", stage / "README_RU.txt", {"VERSION": text})
+    write_zip(DIST / f"HalfCraft-{text}.zip", folder_entries(stage, "HalfCraft/"))
+    folders.remove_tree(stage)
+    for archive in sorted(DIST.glob("HalfCraft-*.zip")):
+        print(f"{archive.name:<32} {archive.stat().st_size / 2**20:8,.1f} MB (on {BASE_VERSION}'s dlls and mod)")
+
+
+def parse_options() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="pack a halfcraft release into dist\\")
     parser.add_argument("--no-build", action="store_true", help="pack what's built")
-    options = parser.parse_args()
+    parser.add_argument("--on-base", action="store_true", help=f"on {BASE_VERSION}'s zip, building HalfCraft.exe only (package_on_base)")
+    return parser.parse_args()
+
+
+def main() -> None:
+    options = parse_options()
+    if options.on_base:
+        package_on_base(version())
+        return
 
     if gradle_property("fabric_api_version") != FABRIC_API_VERSION:
         raise ToolError(

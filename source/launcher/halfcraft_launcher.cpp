@@ -28,18 +28,40 @@
 //                                     the .cmd files give --engine hl2dm, and their own arguments come after
 //                                     it. any other value says so and starts nothing
 //   HalfCraft.exe --strings <file>    every text it can show, in its language, into <file> (utf-8); starts nothing
+//   HalfCraft.exe --hl2-dir <folder>  half-life 2 from that folder (the one hl2.exe is in), and --hl2dm-dir <folder>
+//                                     deathmatch from that one (hl2mp_win64.exe's): never from steam's install.
+//                                     HalfCraft.ini's hl2_dir and hl2dm_dir say the same when they aren't given.
+//                                     a relative folder is HalfCraft's folder's. steam still checks the account
+//                                     owns the game
+//   HalfCraft.exe --copy-local        copies steam's half-life 2 (with the episodes) and half-life 2: deathmatch into
+//                                     the local copy (below), after asking; starts nothing
+//   HalfCraft.exe --no-steam          steam is neither needed nor started (HalfCraft.ini's no_steam=1 does the same for
+//                                     good): for a half-life 2 that runs on its own, without steam. the games can't be
+//                                     found through steam then, so they must be given (--hl2-dir, --hl2dm-dir) or in the
+//                                     local copy. the engine itself has to start without steam: this only stops HalfCraft
+//                                     from requiring it, it doesn't make a steam copy run without steam
+//
+// the local copy: local\Half-Life 2 and local\Half-Life 2 Deathmatch next to it (or in the folder HalfCraft.ini's
+// local_dir names), laid out as in steamapps\common. whenever it has half-life 2, the games run from it, never from
+// steam's libraries: steam's updates don't reach it, and nothing is offered from steam. steam still has to run and
+// be signed in: the engine asks it whether the account owns the game. game-hl2dm's gameinfo.txt, which finds
+// half-life 2 through steam (|appid_220|), is written with the copy's folders for it, and back as shipped
+// (gameinfo_steam.txt keeps that) for steam's games.
 //
 // it expects the release layout (core/hc_prism.h): game-hl2/, game-hl2dm/ and minecraft/ next to it.
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -65,6 +87,14 @@ namespace
 	constexpr wchar_t SETTINGS_SECTION[] = L"launcher";
 	constexpr wchar_t ENGINE_ARGUMENT[] = L"--engine";
 	constexpr wchar_t STRINGS_ARGUMENT[] = L"--strings";
+	constexpr wchar_t COPY_LOCAL_ARGUMENT[] = L"--copy-local";
+	constexpr wchar_t NO_STEAM_ARGUMENT[] = L"--no-steam";    // don't need or start steam: the games run without it (given/local)
+	constexpr wchar_t SETTINGS_NO_STEAM[] = L"no_steam";      // HalfCraft.ini's way to set --no-steam for good
+	constexpr wchar_t LOCAL_FOLDER[] = L"local";                // the local copy's folder next to HalfCraft.exe ...
+	constexpr wchar_t SETTINGS_LOCAL_DIR[] = L"local_dir";      // ... unless HalfCraft.ini names another
+	constexpr wchar_t GAMEINFO[] = L"gameinfo.txt";
+	constexpr wchar_t STEAM_GAMEINFO[] = L"gameinfo_steam.txt";  // a game folder's gameinfo.txt as shipped, for steam's games
+	constexpr char    STEAM_APP_PATH[] = "|appid_";              // gameinfo.txt's |appid_N|: where steam has app N
 	constexpr wchar_t NO_DEATHMATCH_VARIABLE[] = L"HALFCRAFT_TEST_NO_DEATHMATCH";  // tests only: deathmatch counts as not installed
 	constexpr wchar_t LANGUAGE_VARIABLE[] = L"HALFCRAFT_LANG";
 	constexpr wchar_t LINK_VARIABLE[] = L"HALFCRAFT_LINK";  // halfcraft::LINK_ID_VARIABLE
@@ -77,13 +107,16 @@ namespace
 	{
 		int            id;
 		const wchar_t* name;
+		const wchar_t* folder;  // its folder in steamapps\common, and in the local copy
 	};
-	constexpr SteamApp HALF_LIFE_2{ 220, L"Half-Life 2" };
-	constexpr SteamApp DEATHMATCH{ 320, L"Half-Life 2: Deathmatch" };
+	constexpr SteamApp HALF_LIFE_2{ 220, L"Half-Life 2", L"Half-Life 2" };
+	constexpr SteamApp DEATHMATCH{ 320, L"Half-Life 2: Deathmatch", L"Half-Life 2 Deathmatch" };
 	// they come with half-life 2 and install into its folder; their chapters need them
-	constexpr SteamApp EPISODES[]{ { 380, L"Half-Life 2: Episode One" }, { 420, L"Half-Life 2: Episode Two" } };
-	constexpr wchar_t  SETTINGS_EPISODES_DECLINED[] = L"episodes_declined";
-	constexpr wchar_t  SETTINGS_DEATHMATCH_DECLINED[] = L"deathmatch_declined";  // steam's install of deathmatch, said no to
+	constexpr SteamApp EPISODES[]{ { 380, L"Half-Life 2: Episode One", L"Half-Life 2" }, { 420, L"Half-Life 2: Episode Two", L"Half-Life 2" } };
+	// the games the local copy holds (--copy-local), half-life 2 first: it's the one halfcraft always needs
+	constexpr const SteamApp* LOCAL_APPS[]{ &HALF_LIFE_2, &DEATHMATCH };
+	constexpr wchar_t         SETTINGS_EPISODES_DECLINED[] = L"episodes_declined";
+	constexpr wchar_t         SETTINGS_DEATHMATCH_DECLINED[] = L"deathmatch_declined";  // steam's install of deathmatch, said no to
 
 	/// a source engine halfcraft runs on. the release has a mod folder for each: game-<id>.
 	struct Engine
@@ -91,14 +124,15 @@ namespace
 		const wchar_t* id;      // its name after --engine and in its mod folder's
 		SteamApp       app;     // the game it comes with
 		const wchar_t* exe;     // in that game's folder
+		const wchar_t* dll;     // the launcher dll exe loads from that game's folder: without it the engine can't start
 		Text           choice;  // what the player picks it by
 	};
 	// the engine question (shift) lists them in this order and preselects the first. deathmatch's goes first and
 	// runs whenever it's installed: it's the one with the shader dll that digs half-life's walls (and 64-bit, more
 	// memory). half-life 2's is always there: half-life 2 is the one game halfcraft always needs (its content)
 	constexpr Engine ENGINES[]{
-		{ L"hl2dm", DEATHMATCH, L"hl2mp_win64.exe", texts::HL2DM_CHOICE },
-		{ L"hl2", HALF_LIFE_2, L"hl2.exe", texts::HL2_CHOICE },
+		{ L"hl2dm", DEATHMATCH, L"hl2mp_win64.exe", L"bin\\x64\\launcher.dll", texts::HL2DM_CHOICE },
+		{ L"hl2", HALF_LIFE_2, L"hl2.exe", L"bin\\launcher.dll", texts::HL2_CHOICE },
 	};
 	constexpr const Engine* DEATHMATCH_ENGINE = &ENGINES[0];
 
@@ -181,20 +215,33 @@ namespace
 	/// HalfCraft.exe's arguments, its own --engine <id>s taken out of the ones that go on to the engine.
 	struct Arguments
 	{
-		std::vector<std::wstring> engines;     // each --engine's id in order, "" for one with nothing after it
-		std::vector<std::wstring> others;      // the rest, their quotes taken out
-		std::wstring              for_engine;  // the rest as written
+		std::vector<std::wstring> engines;                        // each --engine's id in order, "" for one with nothing after it
+		std::wstring              game_dirs[std::size(ENGINES)];  // each engine's --<id>-dir (game_dir_argument), the last one given
+		std::vector<std::wstring> others;                         // the rest, their quotes taken out
+		std::wstring              for_engine;                     // the rest as written
+		bool                      no_steam = false;              // --no-steam: don't need or start steam (games run without it)
 	};
 
-	/// the command line's arguments (PathGetArgsW's), split at spaces and tabs outside "quotes". what goes on to
-	/// the engine is the line itself with each --engine and the argument after it cut out.
-	Arguments read_arguments()
+	/// --<id>-dir, the argument that says where an engine's game is: --hl2-dir, --hl2dm-dir.
+	std::wstring game_dir_argument(const Engine& engine)
 	{
-		const std::wstring line = ::PathGetArgsW(::GetCommandLineW());
-		const auto         blank = [&](std::size_t at) { return line[at] == L' ' || line[at] == L'\t'; };
-		Arguments          arguments;
-		std::size_t        kept = 0;  // where the line's next stretch for the engine starts
-		bool               engine_next = false;
+		return std::wstring(L"--") + engine.id + L"-dir";
+	}
+
+	/// HalfCraft.ini's <id>_dir, which says where an engine's game is when its --<id>-dir doesn't: hl2_dir, hl2dm_dir.
+	std::wstring game_dir_setting(const Engine& engine)
+	{
+		return std::wstring(engine.id) + L"_dir";
+	}
+
+	/// a command line's arguments, split at spaces and tabs outside "quotes". what goes on to the engine is the line
+	/// itself with each of HalfCraft.exe's own (--engine, --hl2-dir, --hl2dm-dir) and the argument after it cut out.
+	Arguments split_arguments(const std::wstring& line)
+	{
+		const auto    blank = [&](std::size_t at) { return line[at] == L' ' || line[at] == L'\t'; };
+		Arguments     arguments;
+		std::size_t   kept = 0;           // where the line's next stretch for the engine starts
+		std::wstring* value = nullptr;  // the value the next argument is, after one of HalfCraft.exe's own
 		for (std::size_t at = 0; at < line.size();) {
 			if (blank(at)) {
 				++at;
@@ -209,14 +256,29 @@ namespace
 					text += line[at];
 				}
 			}
-			if (engine_next) {
-				arguments.engines.back() = text;
-				engine_next = false;
+			if (value) {
+				*value = text;
+				value = nullptr;
 				kept = at;
-			} else if (text == ENGINE_ARGUMENT) {
+				continue;
+			}
+			if (text == NO_STEAM_ARGUMENT) {
+				arguments.no_steam = true;
+				arguments.for_engine += line.substr(kept, begin - kept);  // cut from the engine's line, like --engine
+				kept = at;
+				continue;  // a flag, no value: not the engine's and not in others
+			}
+			if (text == ENGINE_ARGUMENT) {
+				value = &arguments.engines.emplace_back();
+			}
+			for (std::size_t i = 0; i < std::size(ENGINES); ++i) {
+				if (text == game_dir_argument(ENGINES[i])) {
+					value = &arguments.game_dirs[i];
+				}
+			}
+			if (value) {
 				arguments.for_engine += line.substr(kept, begin - kept);
-				arguments.engines.emplace_back();
-				engine_next = true;
+				value->clear();  // given again with nothing after it: none
 				kept = at;
 			} else {
 				arguments.others.push_back(text);
@@ -227,6 +289,12 @@ namespace
 		const auto last = arguments.for_engine.find_last_not_of(L" \t");
 		arguments.for_engine = first == std::wstring::npos ? std::wstring() : arguments.for_engine.substr(first, last - first + 1);
 		return arguments;
+	}
+
+	/// HalfCraft.exe's command line (PathGetArgsW's), split_arguments.
+	Arguments read_arguments()
+	{
+		return split_arguments(::PathGetArgsW(::GetCommandLineW()));
 	}
 
 	/// -hc_link's value among the arguments (they go on to the engine), the way source reads it: nullopt
@@ -453,19 +521,153 @@ namespace
 	bool is_game_dir(const fs::path& dir)
 	{
 		std::error_code ec;
-		return fs::exists(dir / L"gameinfo.txt", ec);
+		return fs::exists(dir / GAMEINFO, ec);
+	}
+
+	/// the local copy's folder: HalfCraft.ini's local_dir (absolute, or relative to HalfCraft's folder), else local\
+	/// next to HalfCraft.exe.
+	/// @return the folder, and whether HalfCraft.ini named it
+	std::pair<fs::path, bool> local_dir(const fs::path& here)
+	{
+		wchar_t value[MAX_PATH * 2]{};
+		::GetPrivateProfileStringW(SETTINGS_SECTION, SETTINGS_LOCAL_DIR, L"", value, static_cast<DWORD>(std::size(value)), (here / SETTINGS_FILE).c_str());
+		if (!value[0]) {
+			return { here / LOCAL_FOLDER, false };
+		}
+		return { (here / value).lexically_normal(), true };  // an absolute value replaces here
+	}
+
+	/// where the games are. each engine's game is where --<id>-dir or HalfCraft.ini's <id>_dir says, else in the
+	/// local copy (--copy-local makes it) when that has it, else where steam has it. a game given or copied is played
+	/// from there, never from steam's install, so steam's updates don't reach it; steam still runs (the engine asks it
+	/// whether the account owns the game).
+	struct Games
+	{
+		fs::path              dirs[std::size(ENGINES)];  // each engine's game when given or copied, by ENGINES' order
+		std::vector<fs::path> libraries;                 // steam's, for the rest
+
+		/// all of them steam's: gameinfo.txt as shipped, and steam's installs offered for what's missing.
+		bool steams() const
+		{
+			return std::all_of(std::begin(dirs), std::end(dirs), [](const fs::path& dir) { return dir.empty(); });
+		}
+
+		/// where the app is, or empty.
+		fs::path dir(const SteamApp& app) const
+		{
+			for (std::size_t i = 0; i < std::size(ENGINES); ++i) {
+				if (ENGINES[i].app.id == app.id && !dirs[i].empty()) {
+					return dirs[i];
+				}
+			}
+			return app_dir(libraries, app);
+		}
+	};
+
+	std::optional<std::string> read_file(const fs::path& file)
+	{
+		std::ifstream in(file, std::ios::binary);
+		if (!in) {
+			return std::nullopt;
+		}
+		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		return in.bad() ? std::nullopt : std::optional<std::string>(std::move(text));
+	}
+
+	bool write_file(const fs::path& file, const std::string& text)
+	{
+		std::ofstream out(file, std::ios::binary | std::ios::trunc);
+		out << text;
+		out.close();
+		return out.good();
+	}
+
+	/// text in the windows ("ansi") code page, the one half-life's file system reads paths in.
+	std::string ansi(const std::wstring& wide)
+	{
+		if (wide.empty()) {
+			return {};
+		}
+		const int   length = ::WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+		std::string text(static_cast<std::size_t>(length), '\0');
+		::WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()), text.data(), length, nullptr, nullptr);
+		return text;
+	}
+
+	/// a gameinfo.txt with each search path that starts at |appid_N| (where steam has app N: the engine asks steam)
+	/// started at that game's folder instead (Games), absolute and in quotes (folders' names have spaces). an app
+	/// that isn't an engine's game or that isn't anywhere, and comments, stay as they are.
+	std::string local_gameinfo(const std::string& steams, const Games& games)
+	{
+		std::string local_text;
+		for (std::size_t start = 0; start < steams.size();) {
+			const std::size_t newline = steams.find('\n', start);
+			const std::size_t end = newline == std::string::npos ? steams.size() : newline + 1;
+			std::string       line = steams.substr(start, end - start);
+			start = end;
+
+			const std::size_t at = line.find(STEAM_APP_PATH);
+			const std::size_t id_at = at + std::size(STEAM_APP_PATH) - 1;
+			const std::size_t id_end = at == std::string::npos ? std::string::npos : line.find('|', id_at);
+			if (id_end == std::string::npos || line.find("//") < at) {
+				local_text += line;
+				continue;
+			}
+			const int  id = std::atoi(line.substr(id_at, id_end - id_at).c_str());
+			const auto engine = std::find_if(std::begin(ENGINES), std::end(ENGINES), [&](const Engine& each) { return each.app.id == id; });
+			const auto dir = engine == std::end(ENGINES) ? fs::path() : games.dir(engine->app);
+			if (dir.empty()) {
+				local_text += line;
+				continue;
+			}
+			std::size_t path_end = line.find_first_of(" \t\r\n", id_end);
+			path_end = path_end == std::string::npos ? line.size() : path_end;
+			// forward slashes: a backslash in a quoted keyvalues string could be read as an escape
+			const std::string folder = ansi(dir.generic_wstring()) + "/";
+			local_text += line.substr(0, at) + "\"" + folder + line.substr(id_end + 1, path_end - id_end - 1) + "\"" + line.substr(path_end);
+		}
+		return local_text;
+	}
+
+	/// game-hl2dm's gameinfo.txt mounts half-life 2's content where steam has it (|appid_220|), which for a game
+	/// given or copied would still be steam's install (or nothing). so gameinfo.txt is written for where the games
+	/// are: steam's as shipped, kept as gameinfo_steam.txt (a gameinfo.txt with |appid_N| paths in it, a new
+	/// release's, replaces that), or one made from it with the games' folders (local_gameinfo). a game folder without
+	/// such paths (game-hl2's, whose paths start at the running exe's folder) fits both and stays as it is.
+	bool point_gameinfo(const fs::path& game, const Games& games)
+	{
+		const auto current = read_file(game / GAMEINFO);
+		if (!current) {
+			return false;
+		}
+		const fs::path kept = game / STEAM_GAMEINFO;
+		std::string    steams;
+		Games          anywhere;  // every engine's game somewhere: local_gameinfo changes each of steam's paths
+		std::fill(std::begin(anywhere.dirs), std::end(anywhere.dirs), fs::path(L"_"));
+		if (local_gameinfo(*current, anywhere) != *current) {  // it has steam's paths: it's as shipped
+			steams = *current;
+			if (read_file(kept) != current && !write_file(kept, steams)) {
+				return false;
+			}
+		} else if (auto kept_text = read_file(kept)) {
+			steams = std::move(*kept_text);
+		} else {
+			return true;
+		}
+		const std::string wanted = games.steams() ? steams : local_gameinfo(steams, games);
+		return wanted == *current || write_file(game / GAMEINFO, wanted);
 	}
 
 	/// the engines whose game steam has installed, in ENGINES' order. HALFCRAFT_TEST_NO_DEATHMATCH=1 leaves
 	/// deathmatch's out, for tests of the offer to get it.
-	std::vector<const Engine*> installed_engines(const std::vector<fs::path>& libraries)
+	std::vector<const Engine*> installed_engines(const Games& games)
 	{
 		wchar_t    test[2]{};
 		const bool no_deathmatch = ::GetEnvironmentVariableW(NO_DEATHMATCH_VARIABLE, test, static_cast<DWORD>(std::size(test))) == 1 && test[0] == L'1';
 
 		std::vector<const Engine*> installed;
 		for (const auto& engine : ENGINES) {
-			if ((!no_deathmatch || &engine != DEATHMATCH_ENGINE) && !app_dir(libraries, engine.app).empty()) {
+			if ((!no_deathmatch || &engine != DEATHMATCH_ENGINE) && !games.dir(engine.app).empty()) {
 				installed.push_back(&engine);
 			}
 		}
@@ -547,13 +749,15 @@ namespace
 	/// the engine to run:
 	/// - --engine hl2's, half-life 2's, without a question or an offer;
 	/// - deathmatch's whenever it's installed. shift held without --engine asks which, for this start only;
-	/// - without deathmatch, half-life 2's once the player has said no to steam's install of it (get_deathmatch).
+	/// - without deathmatch, half-life 2's once the player has said no to steam's install of it (get_deathmatch), or
+	///   straight away on the local copy: steam's install of it wouldn't go there.
 	/// @param installed - the installed engines, at least one
 	/// @param wanted - --engine's, or nullptr
 	/// @param settings - HalfCraft.ini
 	/// @param shift_held - the player held shift while starting HalfCraft.exe
+	/// @param local - the games are the local copy
 	/// @return nullptr when nothing should start: the question was closed, or steam is getting deathmatch
-	const Engine* choose_engine(const std::vector<const Engine*>& installed, const Engine* wanted, const fs::path& settings, bool shift_held)
+	const Engine* choose_engine(const std::vector<const Engine*>& installed, const Engine* wanted, const fs::path& settings, bool shift_held, bool local)
 	{
 		if (installed.empty()) {
 			return nullptr;
@@ -563,7 +767,7 @@ namespace
 			return is_installed(wanted) ? wanted : installed.front();
 		}
 		if (!is_installed(DEATHMATCH_ENGINE)) {
-			return get_deathmatch(settings, shift_held) ? nullptr : installed.front();
+			return !local && get_deathmatch(settings, shift_held) ? nullptr : installed.front();
 		}
 		return !wanted && shift_held && installed.size() > 1 ? ask_engine(installed) : DEATHMATCH_ENGINE;
 	}
@@ -618,18 +822,64 @@ namespace
 			return 1;
 		}
 
-		const std::wstring steam = registry_string(STEAM_KEY, L"SteamPath");
-		if (steam.empty()) {
+		// each game where it's given, else in the local copy, else steam's (Games)
+		Games          games;
+		const fs::path settings = here / SETTINGS_FILE;
+		// --no-steam (or HalfCraft.ini's no_steam): steam is neither needed nor started. the games then must be given
+		// (--hl2-dir, --hl2dm-dir, HalfCraft.ini) or in the local copy, and must run without steam themselves
+		const bool no_steam = arguments.no_steam || ::GetPrivateProfileIntW(SETTINGS_SECTION, SETTINGS_NO_STEAM, 0, settings.c_str()) != 0;
+		const auto [local, local_named] = local_dir(here);
+		std::error_code ec;
+		for (std::size_t i = 0; i < std::size(ENGINES); ++i) {
+			const Engine& engine = ENGINES[i];
+			std::wstring  given = arguments.game_dirs[i];
+			std::wstring  given_by = game_dir_argument(engine);
+			if (given.empty()) {
+				const std::wstring setting = game_dir_setting(engine);
+				wchar_t            value[MAX_PATH * 2]{};
+				::GetPrivateProfileStringW(SETTINGS_SECTION, setting.c_str(), L"", value, static_cast<DWORD>(std::size(value)), settings.c_str());
+				given = value;
+				given_by = std::wstring(SETTINGS_FILE) + L": " + setting;
+			}
+			if (!given.empty()) {
+				const fs::path dir = (here / given).lexically_normal();  // an absolute one replaces here
+				if (!fs::exists(dir / engine.exe, ec)) {
+					return fail(say(texts::NOT_A_GAME_FOLDER, { engine.app.name, dir.wstring(), engine.exe, given_by }));
+				}
+				games.dirs[i] = dir;
+			} else if (fs::is_directory(local / engine.app.folder, ec)) {
+				games.dirs[i] = local / engine.app.folder;
+			}
+			if (!games.dirs[i].empty() && !fits_ansi_code_page(games.dirs[i].wstring())) {
+				return fail(say(texts::LOCAL_ODD_PATH, { games.dirs[i].wstring() }));
+			}
+		}
+		// steam's libraries aren't read yet: this is half-life 2 given or in the local copy
+		if (local_named && games.dir(HALF_LIFE_2).empty()) {
+			return fail(say(texts::NO_LOCAL_COPY, { local.wstring() }));
+		}
+		const std::wstring steam = no_steam ? std::wstring() : registry_string(STEAM_KEY, L"SteamPath");
+		if (no_steam) {
+			if (games.steams()) {  // nowhere to find the games without steam: they have to be given or in the local copy
+				return fail(say(texts::NO_STEAM_NEEDS_FOLDER));
+			}
+		} else if (!steam.empty()) {
+			games.libraries = steam_libraries(steam);
+		} else if (games.steams()) {
 			return fail(say(texts::NO_STEAM));
 		}
-		const auto libraries = steam_libraries(steam);
-		if (app_dir(libraries, HALF_LIFE_2).empty()) {
+		if (games.dir(HALF_LIFE_2).empty()) {
+			if (no_steam) {
+				return fail(say(texts::NO_STEAM_NEEDS_FOLDER));
+			}
 			if (ask(say(texts::NO_HALF_LIFE_2))) {
 				::ShellExecuteW(nullptr, L"open", (L"steam://install/" + std::to_wstring(HALF_LIFE_2.id)).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 			}
 			return 1;
 		}
-		offer_episodes(libraries, here / SETTINGS_FILE);
+		if (games.steams()) {
+			offer_episodes(games.libraries, settings);
+		}
 		// source allows one game at a time, whichever engine runs it
 		for (const auto& running : ENGINES) {
 			if (process_running(running.exe)) {
@@ -637,7 +887,7 @@ namespace
 			}
 		}
 
-		const Engine* engine = choose_engine(installed_engines(libraries), wanted, here / SETTINGS_FILE, shift_held);
+		const Engine* engine = choose_engine(installed_engines(games), wanted, settings, shift_held, !games.steams());
 		if (!engine) {
 			return 1;
 		}
@@ -645,13 +895,20 @@ namespace
 		if (!is_game_dir(game)) {
 			return fail(say(texts::MISSING_FOLDER, { game.filename().wstring() }));
 		}
-		const fs::path  exe = app_dir(libraries, engine->app) / engine->exe;
-		std::error_code ec;
+		if (!point_gameinfo(game, games)) {
+			return fail(say(texts::GAMEINFO_FAILED, { (game / GAMEINFO).wstring() }));
+		}
+		const fs::path exe = games.dir(engine->app) / engine->exe;
 		if (!fs::exists(exe, ec)) {
 			return fail(say(texts::MISSING_ENGINE_EXE, { engine->app.name, engine->exe }));
 		}
+		// a game folder with its exe but not the rest (a local copy cut short, a folder given that has only the exe):
+		// the engine would stop at valve's "failed to load the launcher dll", which says nothing of where or why
+		if (!fs::exists(exe.parent_path() / engine->dll, ec)) {
+			return fail(say(texts::INCOMPLETE_GAME_FOLDER, { engine->app.name, exe.parent_path().wstring(), engine->dll }));
+		}
 
-		if (!ensure_steam()) {
+		if (!no_steam && !ensure_steam()) {
 			return 1;
 		}
 		pass_link_on(*link);
@@ -673,6 +930,78 @@ namespace
 		}
 		::CloseHandle(process.hThread);
 		::CloseHandle(process.hProcess);
+		return 0;
+	}
+
+	/// --copy-local: copies steam's half-life 2 (the episodes and lost coast are in its folder) and, when installed,
+	/// half-life 2: deathmatch into the local copy's folder (local_dir), with windows' progress dialog, after asking.
+	/// a copy made before is copied over. each copy gets a steam_appid.txt next to its exe, as steam's sdk has a game
+	/// started from outside steam's folders: steam still checks the account owns it.
+	int copy_local()
+	{
+		const fs::path here = exe_dir();
+		if (std::none_of(std::begin(ENGINES), std::end(ENGINES), [&](const Engine& engine) { return is_game_dir(game_dir(here, engine)); })) {
+			return fail(say(texts::OUTSIDE_FOLDER));
+		}
+		const fs::path local = local_dir(here).first;
+		if (!fits_ansi_code_page(local.wstring())) {
+			return fail(say(texts::LOCAL_ODD_PATH, { local.wstring() }));
+		}
+		const std::wstring steam = registry_string(STEAM_KEY, L"SteamPath");
+		if (steam.empty()) {
+			return fail(say(texts::NO_STEAM));
+		}
+		const auto                                        libraries = steam_libraries(steam);
+		std::vector<std::pair<const SteamApp*, fs::path>> copies;
+		for (const SteamApp* app : LOCAL_APPS) {
+			if (auto dir = app_dir(libraries, *app); !dir.empty()) {
+				copies.emplace_back(app, std::move(dir));
+			}
+		}
+		if (copies.empty() || copies.front().first != &HALF_LIFE_2) {
+			if (ask(say(texts::NO_HALF_LIFE_2))) {
+				::ShellExecuteW(nullptr, L"open", (L"steam://install/" + std::to_wstring(HALF_LIFE_2.id)).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+			}
+			return 1;
+		}
+		// a running game holds its files open
+		for (const auto& running : ENGINES) {
+			if (process_running(running.exe)) {
+				return fail(say(texts::ALREADY_RUNNING, { running.app.name, running.exe }));
+			}
+		}
+		std::wstring names;
+		for (const auto& copy : copies) {
+			names += L"\n" + std::wstring(copy.first->name);
+		}
+		if (!ask(say(texts::COPY_LOCAL, { names, local.wstring() }))) {
+			return 1;
+		}
+		for (const auto& [app, dir] : copies) {
+			// double-null-terminated lists, as SHFileOperation takes them: the folder's contents into its copy
+			std::wstring from = (dir / L"*").wstring();
+			from.push_back(L'\0');
+			std::wstring into = (local / app->folder).wstring();
+			into.push_back(L'\0');
+			SHFILEOPSTRUCTW operation{};
+			operation.wFunc = FO_COPY;
+			operation.pFrom = from.c_str();
+			operation.pTo = into.c_str();
+			operation.fFlags = static_cast<FILEOP_FLAGS>(FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR);
+			const int error = ::SHFileOperationW(&operation);
+			if (operation.fAnyOperationsAborted) {
+				return 1;  // the player cancelled it
+			}
+			if (error != 0) {
+				wchar_t code[16];
+				std::swprintf(code, std::size(code), L"0x%X", static_cast<unsigned>(error));
+				return fail(say(texts::COPY_LOCAL_FAILED, { app->name, code }));
+			}
+			if (!write_file(local / app->folder / L"steam_appid.txt", std::to_string(app->id))) {
+				return fail(say(texts::COPY_LOCAL_FAILED, { app->name, L"steam_appid.txt" }));
+			}
+		}
+		tell(say(texts::COPY_LOCAL_DONE, { local.wstring() }));
 		return 0;
 	}
 
@@ -711,7 +1040,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		::CloseHandle(single);
 		return 0;
 	}
-	const int result = run(arguments);
+	// --copy-local alone, but for any --engine (a .cmd file's)
+	const bool copying = arguments.others.size() == 1 && arguments.others[0] == COPY_LOCAL_ARGUMENT;
+	const int  result = copying ? copy_local() : run(arguments);
 	if (single) {
 		::CloseHandle(single);
 	}

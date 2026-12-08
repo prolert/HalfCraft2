@@ -1,5 +1,7 @@
 # HalfCraft 2
 
+**Полное руководство по запуску на русском: [GUIDE.md](GUIDE.md).**
+
 Half-Life 2 played by Minecraft's rules. A real Minecraft runs hidden in the background and handles your
 movement, inventory, blocks and combat. Half-Life 2 draws the world around you and runs its maps, NPCs and story.
 
@@ -33,7 +35,7 @@ same with Skyrim and Minecraft.
 
 ## Install and play
 
-1. Download `HalfCraft-<version>.zip` from [Releases](https://github.com/prolert/HalfCraft2/releases/latest).
+1. Download `HalfCraft-<version>.zip` from [Releases](https://github.com/Robert-Govard/halfcraft2/releases/latest).
 2. Unpack it anywhere, for example `C:\Games\HalfCraft`. A path with Latin letters only is safest.
 3. Run `HalfCraft EN.cmd`, or `HalfCraft RU.cmd` for Russian.
    - If Windows warns about an unknown publisher, click **More info**, then **Run anyway**.
@@ -43,6 +45,27 @@ same with Skyrim and Minecraft.
 4. The first time, Prism Launcher opens: sign in with your Microsoft account. After that it stays signed in.
 5. Wait for Minecraft to download and connect. The line at the top of the screen shows progress. Then start a
    New Game or load a save.
+
+**On a Mac (experimental, untried):** everything HalfCraft runs is Windows software that has to share one
+Windows, so on a Mac it all goes into one [CrossOver](https://www.codeweavers.com/crossover) bottle. With
+CrossOver installed, run `bash "HalfCraft/mac/Install in CrossOver.command"` from the unpacked zip: it makes the
+bottle, installs Windows Steam into it, copies HalfCraft to `C:\HalfCraft` there and puts `HalfCraft.command` on
+the desktop. Install Half-Life 2 and Half-Life 2: Deathmatch in that Steam, then start `HalfCraft.command`.
+README.txt has the details.
+
+**Your own copy of the games:** run `HalfCraft copy games.cmd` (or `HalfCraft.exe --copy-local`) to copy
+Steam's Half-Life 2 (with the episodes) and Half-Life 2: Deathmatch into `local\` next to `HalfCraft.exe`.
+While `local\Half-Life 2` is there, HalfCraft plays from that copy only, so a Steam update to the games can't
+break it. `local_dir=<folder>` under `[launcher]` in `HalfCraft.ini` puts the copy elsewhere. Or give the games' folders
+yourself: `--hl2-dir "<folder of hl2.exe>"` and `--hl2dm-dir "<folder of hl2mp_win64.exe>"` after `HalfCraft.exe` or
+a `.cmd`, or `hl2_dir=` and `hl2dm_dir=` in `HalfCraft.ini`; delete the copy to
+play Steam's games again. Steam still has to run and be signed in to the account that owns them.
+
+**Without Steam:** if your Half-Life 2 already runs on its own without Steam (open its `hl2.exe` directly to
+check), add `--no-steam` (or `no_steam=1` under `[launcher]` in `HalfCraft.ini`) and point HalfCraft at the
+games' folders as above. `--no-steam` only drops HalfCraft's own need for Steam; it can't make a Steam copy run
+without Steam, since that copy's engine still asks Steam itself. Minecraft still signs in through its Microsoft
+account in Prism Launcher, which has nothing to do with Steam.
 
 **Update:** unpack the new zip over the old folder. Your saves and Minecraft sign-in stay.
 **Uninstall:** delete the folder. Your Steam games aren't changed.
